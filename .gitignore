@@ -1,0 +1,29 @@
+# Секреты и локальная конфигурация
+.env
+.env.*
+!.env.example
+
+# Виртуальное окружение (uv создаёт .venv сам)
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Сборка
+build/
+dist/
+
+# IDE
+.idea/
+.vscode/
+
+# ОС
+Thumbs.db
+.DS_Store
