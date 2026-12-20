@@ -2,7 +2,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from openai import AsyncOpenAI, OpenAIError
@@ -105,14 +105,12 @@ async def health(
 
 
 @app.get("/rag/query")
-async def rag_query(
+def rag_query(
     qdrant_client: Annotated[QdrantClient, Depends(get_qdrant_client)],
-) -> dict[str, Any]:
-    collections_response = qdrant_client.get_collections()
+) -> dict[str, list[str]]:
+    collections = qdrant_client.get_collections()
     return {
-        "collections": [
-            collection.name for collection in collections_response.collections
-        ]
+        "collections": [collection.name for collection in collections.collections],
     }
 
 

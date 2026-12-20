@@ -1,13 +1,4 @@
 services:
-  qdrant:
-    image: qdrant/qdrant:latest
-    ports:
-      - "6333:6333"
-    volumes:
-      - qdrant_data:/qdrant/storage
-    networks:
-      - app_network
-
   api:
     build: .
     ports:
@@ -17,7 +8,7 @@ services:
     depends_on:
       - qdrant
     networks:
-      - app_network
+      - api_network
     healthcheck:
       test: ["CMD", "python", "src/healthcheck.py"]
       interval: 10s
@@ -25,10 +16,20 @@ services:
       retries: 3
       start_period: 1s
 
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - api_network
+
 networks:
-  app_network:
+  api_network:
 
 volumes:
   qdrant_data:
+
 
 
