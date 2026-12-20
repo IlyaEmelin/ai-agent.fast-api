@@ -1,10 +1,21 @@
 services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - app_network
+
   api:
     build: .
     ports:
       - "8000:8000"
     env_file:
       - .env
+    depends_on:
+      - qdrant
     networks:
       - app_network
     healthcheck:
@@ -16,4 +27,8 @@ services:
 
 networks:
   app_network:
+
+volumes:
+  qdrant_data:
+
 

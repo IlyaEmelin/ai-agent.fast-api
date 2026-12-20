@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     max_tokens: int = 1000
     log_level: str = "INFO"
     debug: bool = False
+    qdrant_host: str = "qdrant"
+    qdrant_port: int = 6333
 
     @field_validator("max_tokens")
     @classmethod

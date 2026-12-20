@@ -1,16 +1,18 @@
+import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Literal
-import logging
+from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
+from qdrant_client import QdrantClient
 from src.settings import Settings, get_settings
 
 
 logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -19,16 +21,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logging.basicConfig(level=settings.log_level)
     logger.setLevel(settings.log_level)
 
-    logger.info("Сервис запущен")
+    app.state.qdrant_client = QdrantClient(
+        host=settings.qdrant_host,
+        port=settings.qdrant_port,
+    )
+
+    logger.info("сервис запущен")
     logger.info("base_url: %s", settings.base_url)
     logger.info("default_model: %s", settings.default_model)
     logger.info("max_tokens: %d", settings.max_tokens)
     logger.info("log_level: %s", settings.log_level)
     logger.info("debug: %s", settings.debug)
+    logger.info("qdrant_host: %s", settings.qdrant_host)
+    logger.info("qdrant_port: %d", settings.qdrant_port)
     yield
+
+    app.state.qdrant_client.close()
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+def get_qdrant_client(request: Request) -> QdrantClient:
+    return request.app.state.qdrant_client
 
 
 class ChatMessage(BaseModel):
@@ -86,6 +101,18 @@ async def health(
     return {
         "status": "ok",
         "model": settings.default_model,
+    }
+
+
+@app.get("/rag/query")
+async def rag_query(
+    qdrant_client: Annotated[QdrantClient, Depends(get_qdrant_client)],
+) -> dict[str, Any]:
+    collections_response = qdrant_client.get_collections()
+    return {
+        "collections": [
+            collection.name for collection in collections_response.collections
+        ]
     }
 
 

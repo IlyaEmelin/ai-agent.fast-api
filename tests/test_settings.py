@@ -40,6 +40,23 @@ def test_defaults():
     assert settings.max_tokens == 1000
     assert settings.log_level == "INFO"
     assert settings.debug is False
+    assert settings.qdrant_host == "qdrant"
+    assert settings.qdrant_port == 6333
+
+
+def test_qdrant_custom_settings():
+    settings = IsolatedSettings(
+        **VALID_BASE,
+        qdrant_host="localhost",
+        qdrant_port=6334,
+    )
+    assert settings.qdrant_host == "localhost"
+    assert settings.qdrant_port == 6334
+
+
+def test_invalid_qdrant_port():
+    with pytest.raises(ValidationError):
+        IsolatedSettings(**VALID_BASE, qdrant_port="not-a-port")
 
 
 def test_missing_api_key():
