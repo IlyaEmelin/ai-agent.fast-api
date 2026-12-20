@@ -1,20 +1,16 @@
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import time
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
-
 from src.settings import Settings, get_settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """
-    Проверяет корректность конфигурации при старте приложения (fail fast).
-    """
     get_settings()
     yield
 
@@ -39,20 +35,13 @@ class ChatRequest(BaseModel):
         max_length=100,
         description="История сообщений диалога.",
     )
-    model: str = Field(
-        default_factory=lambda: get_settings().DEFAULT_MODEL,
-        description="Модель для генерации ответа.",
-    )
+    model: str | None = None
+    max_tokens: int | None = None
     temperature: float = Field(
         default=0.7,
         ge=0.0,
         le=2.0,
         description="Параметр случайности генерации.",
-    )
-    max_tokens: int = Field(
-        default_factory=lambda: get_settings().MAX_TOKENS,
-        ge=1,
-        description="Максимальное количество токенов в ответе.",
     )
 
 
@@ -72,8 +61,8 @@ def get_openai_client(
     в обработчики запросов.
     """
     return AsyncOpenAI(
-        base_url=settings.BASE_URL,
-        api_key=settings.TOKEN,
+        base_url=settings.base_url,
+        api_key=settings.openai_api_key,
     )
 
 
@@ -81,6 +70,7 @@ def get_openai_client(
 async def chat(
     request: ChatRequest,
     client: Annotated[AsyncOpenAI, Depends(get_openai_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChatResponse:
     """
     Отправляет историю сообщений в языковую модель
@@ -101,15 +91,11 @@ async def chat(
     """
     try:
         started_at = time.perf_counter()
-
         response = await client.chat.completions.create(
-            model=request.model,
-            messages=[
-                message.model_dump()
-                for message in request.messages
-            ],
+            model=request.model or settings.default_model,
+            messages=[message.model_dump() for message in request.messages],
             temperature=request.temperature,
-            max_tokens=request.max_tokens,
+            max_tokens=request.max_tokens or settings.max_tokens,
         )
 
         latency_ms = (time.perf_counter() - started_at) * 1000
@@ -138,3 +124,4 @@ async def chat(
             status_code=500,
             detail="Internal server error",
         )
+

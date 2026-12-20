@@ -9,20 +9,17 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         hide_input_in_errors=True,
-        extra="ignore",
     )
 
-    TOKEN: str
-    BASE_URL: str
-    DEFAULT_MODEL: str = "openrouter/free"
-    MAX_TOKENS: int = 1000
-    LOG_LEVEL: str = "INFO"
-    DEBUG: bool = False
+    openai_api_key: str
+    base_url: str
+    default_model: str = "openrouter/free"
+    max_tokens: int = 1000
+    log_level: str = "INFO"
+    debug: bool = False
 
 
-@lru_cache(maxsize=None)
+@lru_cache
 def get_settings() -> Settings:
-    """
-    Возвращает закешированный экземпляр настроек приложения.
-    """
     return Settings()
+
