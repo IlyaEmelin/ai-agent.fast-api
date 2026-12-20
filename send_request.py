@@ -14,7 +14,7 @@ async def main():
         response = await client.post(
             "/chat",
             json={
-                "model": "openrouter/free",
+                "model": "nvidia/nemotron-3-super-120b-a12b",
                 "temperature": 0.7,
                 "messages": [
                     {"role": "system", "content": "Ты полезный ассистент."},
