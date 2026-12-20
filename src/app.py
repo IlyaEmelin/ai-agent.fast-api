@@ -2,6 +2,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
+import logging
 
 from fastapi import Depends, FastAPI, HTTPException
 from openai import AsyncOpenAI, OpenAIError
@@ -9,9 +10,21 @@ from pydantic import BaseModel, Field
 from src.settings import Settings, get_settings
 
 
+logger = logging.getLogger(__name__)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    get_settings()
+    settings = get_settings()
+
+    logging.basicConfig(level=settings.log_level)
+    logger.setLevel(settings.log_level)
+
+    logger.info("Сервис запущен")
+    logger.info("base_url: %s", settings.base_url)
+    logger.info("default_model: %s", settings.default_model)
+    logger.info("max_tokens: %d", settings.max_tokens)
+    logger.info("log_level: %s", settings.log_level)
+    logger.info("debug: %s", settings.debug)
     yield
 
 
