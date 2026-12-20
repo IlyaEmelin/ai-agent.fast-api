@@ -79,6 +79,16 @@ def get_openai_client(
     )
 
 
+@app.get("/health")
+async def health(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, str]:
+    return {
+        "status": "ok",
+        "model": settings.default_model,
+    }
+
+
 @app.post("/chat", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
