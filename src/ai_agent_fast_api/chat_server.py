@@ -6,15 +6,12 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
-from pyexpat.errors import messages
-from pygments.lexer import default
-from watchfiles import awatch
 
 app = FastAPI()
 
 # Загружаем переменные окружения из `.env` файла
 # для настройки переменных доступа к LLM-провайдеру
-load_dotenv()
+load_dotenv(override=True)
 
 TOKEN = os.environ["TOKEN"]
 BASE_URL = os.environ["BASE_URL"]
@@ -64,9 +61,10 @@ def get_openai_client() -> AsyncOpenAI:
     Используется как dependency в FastAPI для внедрения клиента
     в обработчики запросов.
     """
+    load_dotenv(override=True)
     return AsyncOpenAI(
-        base_url=BASE_URL,
-        api_key=TOKEN,
+        base_url=os.environ["BASE_URL"],
+        api_key=os.environ["TOKEN"],
     )
 
 
@@ -100,7 +98,7 @@ async def chat(
     # - В конце верните объект типа ChatResponse
     started_at = time.perf_counter()
     try:
-        response = await client.responses.create(
+        response = await client.chat.completions.create(
             model=request.model,
             messages=[
                 message.model_dump()
@@ -111,16 +109,15 @@ async def chat(
     except OpenAIError as exc:
         raise HTTPException(
             status_code=502,
-            default=f"Ошибка при обращении к LLM: {exc}"
-        )
-    latency_ms = int((time.perf_counter() - started_at) * 1000)
+            detail=f"Ошибка при обращении к LLM: {exc}",
+        ) from exc
+    latency_ms = (time.perf_counter() - started_at) * 1000
 
-    if not response.output_text:
+    if not response.choices or not response.choices[0].message.content:
         raise HTTPException(status_code=502, detail="LLM вернула пустой ответ")
 
     tokens_used = response.usage.total_tokens if response.usage else 0
-    message = response.choices[0].message
-    content = message.content or ""
+    content = response.choices[0].message.content
     return ChatResponse(
         response=content,
         tokens_used=tokens_used,
