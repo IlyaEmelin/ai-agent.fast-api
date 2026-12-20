@@ -2,16 +2,11 @@ import os
 import time
 from typing import Annotated, Literal
 
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 
 app = FastAPI()
-
-# Загружаем переменные окружения из `.env` файла
-# для настройки переменных доступа к LLM-провайдеру
-load_dotenv(override=True)
 
 TOKEN = os.environ["TOKEN"]
 BASE_URL = os.environ["BASE_URL"]
@@ -28,43 +23,37 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    # Ваш код здесь:
-    # Создайте Pydantic модель для запроса
-    messages: Annotated[list[ChatMessage], Field(
+    messages: list[ChatMessage] = Field(
+        ...,
         min_length=1,
         max_length=100,
         description="История сообщений диалога.",
-    )]
+    )
     model: str = "openrouter/free"
-    temperature: Annotated[
-        float,
-        Field(
-            default=0.7,
-            ge=0.0,
-            le=2.0,
-            description="Параметр случайности генерации.",
-        )
-    ]
+    temperature: float = Field(
+        default=0.7,
+        ge=0.0,
+        le=2.0,
+        description="Параметр случайности генерации.",
+    )
 
 
 class ChatResponse(BaseModel):
-    # Ваш код здесь:
-    # Создайте Pydantic модель для ответа сервера
     response: str
     tokens_used: int
     latency_ms: float
 
+
 def get_openai_client() -> AsyncOpenAI:
     """
-    Создает и возвращает асинхронный клиент OpenAI API.
+    Создаёт и возвращает асинхронный клиент OpenAI API.
 
     Используется как dependency в FastAPI для внедрения клиента
     в обработчики запросов.
     """
-    load_dotenv(override=True)
     return AsyncOpenAI(
-        base_url=os.environ["BASE_URL"],
-        api_key=os.environ["TOKEN"],
+        base_url=BASE_URL,
+        api_key=TOKEN,
     )
 
 
@@ -90,14 +79,9 @@ async def chat(
             - 502 при ошибке взаимодействия с OpenAI API.
             - 500 при внутренних ошибках сервера.
     """
-    # Ваш код здесь:
-    # - Сделайте корректный вызов LLM
-    # - Посчитайте latency
-    # - Посчитайте кол-во токенов
-    # - Не забывайте про обработку ошибок
-    # - В конце верните объект типа ChatResponse
-    started_at = time.perf_counter()
     try:
+        started_at = time.perf_counter()
+
         response = await client.chat.completions.create(
             model=request.model,
             messages=[
@@ -106,20 +90,30 @@ async def chat(
             ],
             temperature=request.temperature,
         )
+
+        latency_ms = (time.perf_counter() - started_at) * 1000
+
+        message = response.choices[0].message
+        content = message.content or ""
+
+        tokens_used = 0
+        if response.usage is not None:
+            tokens_used = response.usage.total_tokens or 0
+
+        return ChatResponse(
+            response=content,
+            tokens_used=tokens_used,
+            latency_ms=round(latency_ms, 2),
+        )
+
     except OpenAIError as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Ошибка при обращении к LLM: {exc}",
-        ) from exc
-    latency_ms = (time.perf_counter() - started_at) * 1000
+            detail=f"OpenAI API error: {exc}",
+        )
 
-    if not response.choices or not response.choices[0].message.content:
-        raise HTTPException(status_code=502, detail="LLM вернула пустой ответ")
-
-    tokens_used = response.usage.total_tokens if response.usage else 0
-    content = response.choices[0].message.content
-    return ChatResponse(
-        response=content,
-        tokens_used=tokens_used,
-        latency_ms=round(latency_ms, 2),
-    )
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error",
+        )
