@@ -11,10 +11,10 @@ FROM python:3.13-slim-trixie AS runtime
 WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
-COPY app.py .
+COPY src ./src
 
 ENV PATH="/app/.venv/bin:$PATH"
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "src.app:app", "--host", "0.0.0.0", "--port", "8000"]

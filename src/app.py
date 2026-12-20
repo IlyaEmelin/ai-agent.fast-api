@@ -1,4 +1,5 @@
-import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import time
 from typing import Annotated, Literal
 
@@ -6,10 +7,19 @@ from fastapi import Depends, FastAPI, HTTPException
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 
-app = FastAPI()
+from src.settings import Settings, get_settings
 
-TOKEN = os.environ["TOKEN"]
-BASE_URL = os.environ["BASE_URL"]
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """
+    Проверяет корректность конфигурации при старте приложения (fail fast).
+    """
+    get_settings()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 class ChatMessage(BaseModel):
@@ -29,12 +39,20 @@ class ChatRequest(BaseModel):
         max_length=100,
         description="История сообщений диалога.",
     )
-    model: str = "openrouter/free"
+    model: str = Field(
+        default_factory=lambda: get_settings().DEFAULT_MODEL,
+        description="Модель для генерации ответа.",
+    )
     temperature: float = Field(
         default=0.7,
         ge=0.0,
         le=2.0,
         description="Параметр случайности генерации.",
+    )
+    max_tokens: int = Field(
+        default_factory=lambda: get_settings().MAX_TOKENS,
+        ge=1,
+        description="Максимальное количество токенов в ответе.",
     )
 
 
@@ -44,7 +62,9 @@ class ChatResponse(BaseModel):
     latency_ms: float
 
 
-def get_openai_client() -> AsyncOpenAI:
+def get_openai_client(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AsyncOpenAI:
     """
     Создаёт и возвращает асинхронный клиент OpenAI API.
 
@@ -52,8 +72,8 @@ def get_openai_client() -> AsyncOpenAI:
     в обработчики запросов.
     """
     return AsyncOpenAI(
-        base_url=BASE_URL,
-        api_key=TOKEN,
+        base_url=settings.BASE_URL,
+        api_key=settings.TOKEN,
     )
 
 
@@ -89,6 +109,7 @@ async def chat(
                 for message in request.messages
             ],
             temperature=request.temperature,
+            max_tokens=request.max_tokens,
         )
 
         latency_ms = (time.perf_counter() - started_at) * 1000
