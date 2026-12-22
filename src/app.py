@@ -97,6 +97,19 @@ def get_openai_client(
     )
 
 
+def _calc_elapsed_ms(started_at: float) -> float:
+    return round((time.perf_counter() - started_at) * 1000, 2)
+
+
+def _get_or_calc_time_to_first_token(
+    started_at: float,
+    time_to_first_token: float | None,
+) -> float:
+    if time_to_first_token is None:
+        return _calc_elapsed_ms(started_at)
+    return time_to_first_token
+
+
 @app.get("/health")
 async def health(
     settings: Annotated[Settings, Depends(get_settings)],
@@ -178,19 +191,6 @@ async def chat(
         )
 
 
-def _calc_elapsed_ms(started_at: float) -> float:
-    return round((time.perf_counter() - started_at) * 1000, 2)
-
-
-def _resolve_time_to_first_token(
-    started_at: float,
-    time_to_first_token: float | None,
-) -> float:
-    if time_to_first_token is None:
-        return _calc_elapsed_ms(started_at)
-    return time_to_first_token
-
-
 @app.post("/chat/stream")
 async def chat_stream(
     request: ChatRequest,
@@ -218,14 +218,14 @@ async def chat_stream(
                 if content is None or not content:
                     continue
 
-                time_to_first_token = _resolve_time_to_first_token(
+                time_to_first_token = _get_or_calc_time_to_first_token(
                     started_at,
                     time_to_first_token,
                 )
 
                 yield format_sse_event(data_str=content)
 
-            time_to_first_token = _resolve_time_to_first_token(
+            time_to_first_token = _get_or_calc_time_to_first_token(
                 started_at,
                 time_to_first_token,
             )
