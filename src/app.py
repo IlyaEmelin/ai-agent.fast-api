@@ -1,10 +1,12 @@
 import logging
 import time
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.sse import EventSourceResponse, format_sse_event
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
@@ -172,4 +174,54 @@ async def chat(
             status_code=500,
             detail="Internal server error",
         )
+
+
+@app.post("/chat/stream")
+async def chat_stream(
+    request: ChatRequest,
+    client: Annotated[AsyncOpenAI, Depends(get_openai_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EventSourceResponse:
+    async def token_generator() -> AsyncIterator[str | bytes]:
+        try:
+            stream = await client.chat.completions.create(
+                model=request.model or settings.default_model,
+                messages=[message.model_dump() for message in request.messages],
+                temperature=request.temperature,
+                max_tokens=request.max_tokens or settings.max_tokens,
+                stream=True,
+            )
+
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+
+                content = chunk.choices[0].delta.content
+                if content is None or not content:
+                    continue
+
+                yield format_sse_event(data_str=content)
+
+            yield format_sse_event(event="done", data_str="{}")
+
+        except OpenAIError as exc:
+            yield format_sse_event(
+                event="error",
+                data_str=json.dumps(
+                    {"detail": f"OpenAI API error: {exc}"},
+                    ensure_ascii=False,
+                ),
+            )
+
+        except Exception:
+            yield format_sse_event(
+                event="error",
+                data_str=json.dumps(
+                    {"detail": "Internal server error"},
+                    ensure_ascii=False,
+                ),
+            )
+
+    return EventSourceResponse(token_generator())
+
 
