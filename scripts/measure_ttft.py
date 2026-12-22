@@ -53,6 +53,14 @@ def measure_stream(client: httpx.Client) -> float:
     raise RuntimeError("SSE stream finished without 'done' event")
 
 
+def print_result(name: str, values: list[float]) -> None:
+    print(f"\n{name}")
+    for index, value in enumerate(values, start=1):
+        print(f"{index}. TTFT: {value:.2f} ms")
+
+    print(f"Average TTFT: {mean(values):.2f} ms")
+
+
 def main() -> None:
     timeout = httpx.Timeout(60.0, read=None)
 
@@ -60,24 +68,18 @@ def main() -> None:
         chat_ttft: list[float] = []
         stream_ttft: list[float] = []
 
-        print("=== Замеры /chat ===")
-        for i in range(1, REQUESTS_COUNT + 1):
+        for index in range(1, REQUESTS_COUNT + 1):
             ttft = measure_chat(client)
             chat_ttft.append(ttft)
-            print(f"/chat #{i}: {ttft:.2f} ms")
+            print(f"/chat #{index}: {ttft:.2f} ms")
 
-        print("\n=== Замеры /chat/stream ===")
-        for i in range(1, REQUESTS_COUNT + 1):
+        for index in range(1, REQUESTS_COUNT + 1):
             ttft = measure_stream(client)
             stream_ttft.append(ttft)
-            print(f"/chat/stream #{i}: {ttft:.2f} ms")
+            print(f"/chat/stream #{index}: {ttft:.2f} ms")
 
-        chat_avg = mean(chat_ttft)
-        stream_avg = mean(stream_ttft)
-
-        print("\n=== Итоги ===")
-        print(f"Среднее TTFT /chat: {chat_avg:.2f} ms")
-        print(f"Среднее TTFT /chat/stream: {stream_avg:.2f} ms")
+    print_result("/chat", chat_ttft)
+    print_result("/chat/stream", stream_ttft)
 
 
 if __name__ == "__main__":
