@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     batch_size: int = 8
     batch_window_ms: int = 200
     max_concurrent_requests: int = 2
+    chat_rate_limit: str = "10/minute"
 
     @field_validator("max_tokens")
     @classmethod

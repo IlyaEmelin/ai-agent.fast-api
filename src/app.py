@@ -10,9 +10,13 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from openai import OpenAIError
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
+from slowapi.errors import RateLimitExceeded
+from slowapi import _rate_limit_exceeded_handler
+
 from src.batch_processor import BatchProcessor
 from src.llm_client import LLMClient
 from src.settings import Settings, get_settings
+from src.rate_limit import get_limiter, get_chat_rate_limit
 
 
 logger = logging.getLogger(__name__)
@@ -56,6 +60,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=lifespan)
+limiter = get_limiter()
+app.state.limiter = limiter
+app.add_exception_handler(
+    RateLimitExceeded,
+    # Формирует JSON-ответ 429 с описанием превышенного лимита
+    _rate_limit_exceeded_handler,
+)
 
 
 def get_qdrant_client(request: Request) -> QdrantClient:
@@ -145,8 +156,10 @@ def rag_query(
 
 
 @app.post("/chat", response_model=ChatResponse)
+@limiter.limit(get_chat_rate_limit)
 async def chat(
-    request: ChatRequest,
+    request: Request,
+    payload: ChatRequest,
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChatResponse:
@@ -155,7 +168,7 @@ async def chat(
     и возвращает сгенерированный ответ.
 
     Args:
-        request: Параметры запроса и история диалога.
+        payload: Параметры запроса и история диалога.
         llm_client: Асинхронный клиент LLM API с семафором.
 
     Returns:
@@ -170,10 +183,10 @@ async def chat(
     try:
         started_at = time.perf_counter()
         response = await llm_client.create_chat_completion(
-            model=request.model or settings.default_model,
-            messages=[message.model_dump() for message in request.messages],
-            temperature=request.temperature,
-            max_tokens=request.max_tokens or settings.max_tokens,
+            model=payload.model or settings.default_model,
+            messages=[message.model_dump() for message in payload.messages],
+            temperature=payload.temperature,
+            max_tokens=payload.max_tokens or settings.max_tokens,
         )
 
         latency_ms = _calc_elapsed_ms(started_at)
@@ -206,8 +219,10 @@ async def chat(
 
 
 @app.post("/chat/stream")
+@limiter.limit(get_chat_rate_limit)
 async def chat_stream(
-    request: ChatRequest,
+    request: Request,
+    payload: ChatRequest,
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> EventSourceResponse:
@@ -217,10 +232,10 @@ async def chat_stream(
             time_to_first_token: float | None = None
 
             stream = await llm_client.create_chat_completion(
-                model=request.model or settings.default_model,
-                messages=[message.model_dump() for message in request.messages],
-                temperature=request.temperature,
-                max_tokens=request.max_tokens or settings.max_tokens,
+                model=payload.model or settings.default_model,
+                messages=[message.model_dump() for message in payload.messages],
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens or settings.max_tokens,
                 stream=True,
             )
 
@@ -274,17 +289,19 @@ async def chat_stream(
 
 
 @app.post("/chat/batch", response_model=ChatResponse)
+@limiter.limit(get_chat_rate_limit)
 async def chat_batch(
-    request: ChatRequest,
+    request: Request,
+    payload: ChatRequest,
     batch_processor: Annotated[BatchProcessor, Depends(get_batch_processor)],
 ) -> ChatResponse:
     try:
         started_at = time.perf_counter()
         result = await batch_processor.submit(
-            messages=[message.model_dump() for message in request.messages],
-            model=request.model,
-            temperature=request.temperature,
-            max_tokens=request.max_tokens,
+            messages=[message.model_dump() for message in payload.messages],
+            model=payload.model,
+            temperature=payload.temperature,
+            max_tokens=payload.max_tokens,
         )
         latency_ms = _calc_elapsed_ms(started_at)
 
