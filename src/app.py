@@ -11,6 +11,7 @@ from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 from src.settings import Settings, get_settings
+from src.batch_processor import BatchProcessor
 
 
 logger = logging.getLogger(__name__)
@@ -258,4 +259,18 @@ async def chat_stream(
 
     return EventSourceResponse(token_generator())
 
+def get_batch_processor(request: Request) -> BatchProcessor:
+    # Аналогично другим подобным функциям
+    ...
 
+def get_openai_client(request: Request) -> AsyncOpenAI:
+    # Аналогично другим подобным функциям
+    ...
+
+@app.post("/chat/batch", response_model=ChatResponse)
+async def chat_batch(
+    request: ChatRequest,
+    batch_processor: Annotated[BatchProcessor, Depends(get_batch_processor)],
+) -> ChatResponse:
+    # Аналогично /chat эндпоинту, но через обращение в BatchProcessor
+    ...
