@@ -11,12 +11,15 @@ from openai import OpenAIError
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 from slowapi.errors import RateLimitExceeded
-from slowapi import _rate_limit_exceeded_handler
 
 from src.batch_processor import BatchProcessor
 from src.llm_client import LLMClient
 from src.settings import Settings, get_settings
-from src.rate_limit import get_limiter, get_chat_rate_limit
+from src.rate_limit import (
+    get_limiter,
+    get_chat_rate_limit,
+    rate_limit_exceeded_handler,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -65,7 +68,7 @@ app.state.limiter = limiter
 app.add_exception_handler(
     RateLimitExceeded,
     # Формирует JSON-ответ 429 с описанием превышенного лимита
-    _rate_limit_exceeded_handler,
+    rate_limit_exceeded_handler,
 )
 
 
