@@ -140,7 +140,7 @@ def rag_query(
 @app.post("/chat", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
-    client: Annotated[LLMClient, Depends(get_llm_client)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChatResponse:
     """
@@ -149,7 +149,7 @@ async def chat(
 
     Args:
         request: Параметры запроса и история диалога.
-        client: Асинхронный клиент LLM API с семафором.
+        llm_client: Асинхронный клиент LLM API с семафором.
 
     Returns:
         ChatResponse: Ответ модели, количество использованных
@@ -162,7 +162,7 @@ async def chat(
     """
     try:
         started_at = time.perf_counter()
-        response = await client.create_chat_completion(
+        response = await llm_client.create_chat_completion(
             model=request.model or settings.default_model,
             messages=[message.model_dump() for message in request.messages],
             temperature=request.temperature,
@@ -201,7 +201,7 @@ async def chat(
 @app.post("/chat/stream")
 async def chat_stream(
     request: ChatRequest,
-    client: Annotated[LLMClient, Depends(get_llm_client)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> EventSourceResponse:
     async def token_generator() -> AsyncIterator[str | bytes]:
@@ -209,7 +209,7 @@ async def chat_stream(
             started_at = time.perf_counter()
             time_to_first_token: float | None = None
 
-            stream = await client.create_chat_completion(
+            stream = await llm_client.create_chat_completion(
                 model=request.model or settings.default_model,
                 messages=[message.model_dump() for message in request.messages],
                 temperature=request.temperature,
