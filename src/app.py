@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("debug: %s", settings.debug)
     logger.info("qdrant_host: %s", settings.qdrant_host)
     logger.info("qdrant_port: %d", settings.qdrant_port)
+    logger.info("batch_size: %d", settings.batch_size)
+    logger.info("batch_window_ms: %d", settings.batch_window_ms)
     yield
 
     await app.state.batch_processor.stop()

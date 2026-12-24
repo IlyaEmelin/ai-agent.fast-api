@@ -156,7 +156,8 @@ class BatchProcessor:
                 max_tokens=(max_tokens + 64) * len(batch),
             )
 
-            content = response.choices[0].message.content or ""
+            message = response.choices[0].message
+            content = message.content or "{}"
             parsed = self._parse_batch_response(content)
 
             for item in batch:
