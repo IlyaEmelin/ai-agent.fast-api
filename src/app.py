@@ -28,6 +28,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         host=settings.qdrant_host,
         port=settings.qdrant_port,
     )
+    app.state.openai_client = AsyncOpenAI(
+        base_url=settings.base_url,
+        api_key=settings.openai_api_key,
+    )
+    app.state.batch_processor = BatchProcessor(
+        client=app.state.openai_client,
+        settings=settings,
+    )
+    await app.state.batch_processor.start()
 
     logger.info("сервис запущен")
     logger.info("base_url: %s", settings.base_url)
@@ -39,6 +48,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("qdrant_port: %d", settings.qdrant_port)
     yield
 
+    await app.state.batch_processor.stop()
+    await app.state.openai_client.close()
     app.state.qdrant_client.close()
 
 
@@ -47,6 +58,14 @@ app = FastAPI(lifespan=lifespan)
 
 def get_qdrant_client(request: Request) -> QdrantClient:
     return request.app.state.qdrant_client
+
+
+def get_openai_client(request: Request) -> AsyncOpenAI:
+    return request.app.state.openai_client
+
+
+def get_batch_processor(request: Request) -> BatchProcessor:
+    return request.app.state.batch_processor
 
 
 class ChatMessage(BaseModel):
@@ -81,21 +100,6 @@ class ChatResponse(BaseModel):
     tokens_used: int
     latency_ms: float
     time_to_first_token: float
-
-
-def get_openai_client(
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> AsyncOpenAI:
-    """
-    Создаёт и возвращает асинхронный клиент OpenAI API.
-
-    Используется как dependency в FastAPI для внедрения клиента
-    в обработчики запросов.
-    """
-    return AsyncOpenAI(
-        base_url=settings.base_url,
-        api_key=settings.openai_api_key,
-    )
 
 
 def _calc_elapsed_ms(started_at: float) -> float:
@@ -259,18 +263,37 @@ async def chat_stream(
 
     return EventSourceResponse(token_generator())
 
-def get_batch_processor(request: Request) -> BatchProcessor:
-    # Аналогично другим подобным функциям
-    ...
-
-def get_openai_client(request: Request) -> AsyncOpenAI:
-    # Аналогично другим подобным функциям
-    ...
 
 @app.post("/chat/batch", response_model=ChatResponse)
 async def chat_batch(
     request: ChatRequest,
     batch_processor: Annotated[BatchProcessor, Depends(get_batch_processor)],
 ) -> ChatResponse:
-    # Аналогично /chat эндпоинту, но через обращение в BatchProcessor
-    ...
+    try:
+        started_at = time.perf_counter()
+        result = await batch_processor.submit(
+            messages=[message.model_dump() for message in request.messages],
+            model=request.model,
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+        )
+        latency_ms = _calc_elapsed_ms(started_at)
+
+        return ChatResponse(
+            response=result.content,
+            tokens_used=result.tokens_used,
+            latency_ms=latency_ms,
+            time_to_first_token=latency_ms,
+        )
+
+    except OpenAIError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenAI API error: {exc}",
+        )
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error",
+        )

@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     debug: bool = False
     qdrant_host: str = "qdrant"
     qdrant_port: int = 6333
+    batch_size: int = 8
+    batch_window_ms: int = 200
 
     @field_validator("max_tokens")
     @classmethod
