@@ -71,12 +71,13 @@ def get_batch_processor(request: Request) -> BatchProcessor:
 
 
 class ChatMessage(BaseModel):
-    role: Literal["system", "user", "assistant"]
+    role: Literal["user", "system", "assistant"] = "user"
     content: str = Field(
         ...,
         min_length=1,
         max_length=4000,
         description="Содержимое сообщения.",
+        examples=["Привет! Расскажи кратко, зачем нужен батчинг?"],
     )
 
 
@@ -87,8 +88,14 @@ class ChatRequest(BaseModel):
         max_length=100,
         description="История сообщений диалога.",
     )
-    model: str | None = None
-    max_tokens: int | None = None
+    model: str | None = Field(
+        default=None,
+        examples=[None],
+    )
+    max_tokens: int | None = Field(
+        default=None,
+        examples=[None],
+    )
     temperature: float = Field(
         default=0.7,
         ge=0.0,
@@ -295,6 +302,7 @@ async def chat_batch(
         )
 
     except Exception:
+        logger.exception("Внутренняя ошибка в /chat/batch")
         raise HTTPException(
             status_code=500,
             detail="Internal server error",

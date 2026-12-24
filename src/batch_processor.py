@@ -2,10 +2,14 @@ import asyncio
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+import logging
 from uuid import uuid4
 
 from src.llm_client import LLMClient
 from src.settings import Settings
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -152,7 +156,7 @@ class BatchProcessor:
                 model=model,
                 messages=messages,
                 temperature=temperature,
-                max_tokens=(max_tokens + 64) * len(batch),
+                max_tokens=(max_tokens + 256) * len(batch),
             )
 
             message = response.choices[0].message
@@ -176,6 +180,7 @@ class BatchProcessor:
                         )
                     )
         except Exception as exc:
+            logger.exception("Ошибка при обработке батча (%d элементов)", len(batch))
             for item in batch:
                 if not item.future.done():
                     item.future.set_exception(exc)
@@ -219,7 +224,21 @@ class BatchProcessor:
     def _parse_batch_response(self, content: str) -> dict[str, str]:
         # Парсинг ответа LLM в словарь вида {id: response}
         # Внимательно ознакомьтесь с реализацией
-        payload = json.loads(content)
+        cleaned = content.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            cleaned = "\n".join(lines).strip()
+
+        start_idx = cleaned.find("{")
+        end_idx = cleaned.rfind("}")
+        if start_idx != -1 and end_idx != -1 and end_idx >= start_idx:
+            cleaned = cleaned[start_idx : end_idx + 1]
+
+        payload = json.loads(cleaned)
         results = payload.get("results", [])
 
         if not isinstance(results, list):
