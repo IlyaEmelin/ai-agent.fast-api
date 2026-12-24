@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     qdrant_port: int = 6333
     batch_size: int = 8
     batch_window_ms: int = 200
+    max_concurrent_requests: int = 2
 
     @field_validator("max_tokens")
     @classmethod

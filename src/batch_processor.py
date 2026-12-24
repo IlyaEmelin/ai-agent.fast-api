@@ -4,8 +4,7 @@ from dataclasses import dataclass
 import json
 from uuid import uuid4
 
-from openai import AsyncOpenAI
-
+from src.llm_client import LLMClient
 from src.settings import Settings
 
 
@@ -35,7 +34,7 @@ class BatchProcessor:
     """
     Класс, который хранит очередь, запускает worker и принимает запросы через `submit()`
     """
-    def __init__(self, client: AsyncOpenAI, settings: Settings) -> None:
+    def __init__(self, client: LLMClient, settings: Settings) -> None:
         self.client = client
         self.settings = settings
         self.queue: asyncio.Queue[BatchItem] = asyncio.Queue()
@@ -149,7 +148,7 @@ class BatchProcessor:
         # 4. Положите в каждый future его результат, либо вызовите ошибку
         try:
             messages = self._build_batch_messages(batch)
-            response = await self.client.chat.completions.create(
+            response = await self.client.create_chat_completion(
                 model=model,
                 messages=messages,
                 temperature=temperature,

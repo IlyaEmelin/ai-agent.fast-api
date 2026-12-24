@@ -7,11 +7,12 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, format_sse_event
-from openai import AsyncOpenAI, OpenAIError
+from openai import OpenAIError
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
-from src.settings import Settings, get_settings
 from src.batch_processor import BatchProcessor
+from src.llm_client import LLMClient
+from src.settings import Settings, get_settings
 
 
 logger = logging.getLogger(__name__)
@@ -28,12 +29,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         host=settings.qdrant_host,
         port=settings.qdrant_port,
     )
-    app.state.openai_client = AsyncOpenAI(
-        base_url=settings.base_url,
-        api_key=settings.openai_api_key,
-    )
+    app.state.llm_client = LLMClient(settings)
     app.state.batch_processor = BatchProcessor(
-        client=app.state.openai_client,
+        client=app.state.llm_client,
         settings=settings,
     )
     await app.state.batch_processor.start()
@@ -48,10 +46,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("qdrant_port: %d", settings.qdrant_port)
     logger.info("batch_size: %d", settings.batch_size)
     logger.info("batch_window_ms: %d", settings.batch_window_ms)
+    logger.info("max_concurrent_requests: %d", settings.max_concurrent_requests)
+
     yield
 
     await app.state.batch_processor.stop()
-    await app.state.openai_client.close()
+    await app.state.llm_client.close()
     app.state.qdrant_client.close()
 
 
@@ -62,8 +62,8 @@ def get_qdrant_client(request: Request) -> QdrantClient:
     return request.app.state.qdrant_client
 
 
-def get_openai_client(request: Request) -> AsyncOpenAI:
-    return request.app.state.openai_client
+def get_llm_client(request: Request) -> LLMClient:
+    return request.app.state.llm_client
 
 
 def get_batch_processor(request: Request) -> BatchProcessor:
@@ -140,7 +140,7 @@ def rag_query(
 @app.post("/chat", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
-    client: Annotated[AsyncOpenAI, Depends(get_openai_client)],
+    client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChatResponse:
     """
@@ -149,7 +149,7 @@ async def chat(
 
     Args:
         request: Параметры запроса и история диалога.
-        client: Асинхронный клиент OpenAI API.
+        client: Асинхронный клиент LLM API с семафором.
 
     Returns:
         ChatResponse: Ответ модели, количество использованных
@@ -162,7 +162,7 @@ async def chat(
     """
     try:
         started_at = time.perf_counter()
-        response = await client.chat.completions.create(
+        response = await client.create_chat_completion(
             model=request.model or settings.default_model,
             messages=[message.model_dump() for message in request.messages],
             temperature=request.temperature,
@@ -201,7 +201,7 @@ async def chat(
 @app.post("/chat/stream")
 async def chat_stream(
     request: ChatRequest,
-    client: Annotated[AsyncOpenAI, Depends(get_openai_client)],
+    client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> EventSourceResponse:
     async def token_generator() -> AsyncIterator[str | bytes]:
@@ -209,7 +209,7 @@ async def chat_stream(
             started_at = time.perf_counter()
             time_to_first_token: float | None = None
 
-            stream = await client.chat.completions.create(
+            stream = await client.create_chat_completion(
                 model=request.model or settings.default_model,
                 messages=[message.model_dump() for message in request.messages],
                 temperature=request.temperature,
