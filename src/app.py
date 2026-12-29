@@ -263,7 +263,10 @@ async def agent_chat(
         Depends(get_agent_chat_service),
     ],
 ) -> AgentChatResponse:
-    result = await service.chat(payload.session_id, payload.message)
+    result = await service.chat(
+        payload.session_id,
+        payload.message,
+    )
     return AgentChatResponse(answer=result.answer)
 
 
