@@ -28,15 +28,17 @@ async def measure_request(
     question: str,
 ) -> RequestResult:
     started_at = time.perf_counter()
-    response = await client.post(
-        "/rag/query",
-        json={"question": question},
-    )
+    try:
+        response = await client.post(
+            "/rag/query",
+            json={"question": question},
+        )
+        status_code = response.status_code
+    except httpx.HTTPError:
+        status_code = 0
+
     latency_ms = (time.perf_counter() - started_at) * 1000
-    return RequestResult(
-        latency_ms=latency_ms,
-        status_code=response.status_code,
-    )
+    return RequestResult(latency_ms, status_code)
 
 
 def print_results(

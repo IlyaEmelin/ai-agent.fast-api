@@ -30,6 +30,23 @@ def test_measure_request_returns_latency_and_status() -> None:
     assert result.latency_ms >= 0.0
 
 
+def test_measure_request_returns_zero_status_on_http_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    async def run() -> RequestResult:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url="http://localhost:8000",
+            transport=transport,
+        ) as client:
+            return await measure_request(client, "Тестовый вопрос?")
+
+    result = asyncio.run(run())
+    assert result.status_code == 0
+    assert result.latency_ms >= 0.0
+
+
 def test_print_results_outputs_table_when_all_successful(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
