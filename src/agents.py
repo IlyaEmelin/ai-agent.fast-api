@@ -7,7 +7,7 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from src.llm_client import LLMClient
-from src.settings import Settings, get_settings
+from src.settings import Settings
 
 # Системный промпт задаёт протокол ReAct для каждого шага графа
 # thought хранит явное рассуждение, а finish завершает цикл
@@ -383,6 +383,8 @@ class SimpleReActAgent:
 
 
 async def main() -> None:
+    from src.settings import get_settings
+
     def print_steps(result: AgentResult) -> None:
         print("Шаги агента:")
         for number, step in enumerate(result.trace, start=1):
@@ -395,7 +397,7 @@ async def main() -> None:
 
     settings = get_settings()
     llm_client = LLMClient(settings)
-    agent = SimpleReActAgent(llm_client=llm_client, settings=settings)
+    agent = SimpleReActAgent(llm_client, settings)
 
     try:
         result = await agent.run(
@@ -403,11 +405,11 @@ async def main() -> None:
         )
         print_steps(result)
 
-        second_result = await agent.run(
+        result = await agent.run(
             "А теперь вычти из результата 5.",
             history=result.messages,
         )
-        print_steps(second_result)
+        print_steps(result)
     finally:
         await llm_client.close()
 

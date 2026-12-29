@@ -90,7 +90,7 @@ def test_agent_main_runs_two_turns_and_closes_client(
     ]
 
     with (
-        patch.object(agents, "get_settings", return_value=fake_settings),
+        patch("src.settings.get_settings", return_value=fake_settings),
         patch.object(agents, "LLMClient", return_value=fake_client),
     ):
         asyncio.run(agents.main())
