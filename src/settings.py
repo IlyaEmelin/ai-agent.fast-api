@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     chat_rate_limit: str = "10/minute"
     rate_limit_retry_after: int = 60
 
+    rag_collection_name: str = "course_rag"
+    embedding_model_name: str = "intfloat/multilingual-e5-base"
+    rag_top_k: int = 3
+
     @field_validator("max_tokens")
     @classmethod
     def validate_max_tokens(cls, value: int) -> int:

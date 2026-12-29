@@ -10,10 +10,13 @@ requires-python = ">=3.13"
 dependencies = [
     "fastapi[standard]>=0.136.3",
     "httpx>=0.28.1",
+    "numpy>=2.5.5",
     "openai>=2.41.0",
     "pydantic-settings>=2.16.4",
     "qdrant-client>=1.20.1",
+    "sentence-transformers>=6.3.0",
     "slowapi>=0.1.10",
+    "torch>=2.16.0",
 ]
 
 [dependency-groups]
