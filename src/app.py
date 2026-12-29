@@ -4,12 +4,13 @@ import time
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, format_sse_event
 from openai import OpenAIError
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import BaseModel, Field
 from qdrant_client import AsyncQdrantClient
 from sentence_transformers import SentenceTransformer
 from slowapi.errors import RateLimitExceeded
@@ -39,20 +40,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         host=settings.qdrant_host,
         port=settings.qdrant_port,
     )
+    app.state.llm_client = LLMClient(settings)
     await initialize_rag_collection(
-        qdrant_client=app.state.qdrant_client,
-        collection_name=settings.rag_collection_name,
+        app.state.qdrant_client,
+        settings.rag_collection_name,
+        Path("rag-data/corpus.json"),
+        Path("rag-data/vecs.npy"),
     )
-    app.state.embedding_model = await asyncio.to_thread(
+    embedding_model = await asyncio.to_thread(
         SentenceTransformer,
         settings.embedding_model_name,
     )
-    app.state.llm_client = LLMClient(settings)
     app.state.rag_pipeline = RAGPipeline(
         qdrant_client=app.state.qdrant_client,
+        embedding_model=embedding_model,
         llm_client=app.state.llm_client,
-        embedding_model=app.state.embedding_model,
-        settings=settings,
+        collection_name=settings.rag_collection_name,
+        model_name=settings.default_model,
+        top_k=settings.rag_top_k,
     )
     app.state.batch_processor = BatchProcessor(
         client=app.state.llm_client,
@@ -149,18 +154,8 @@ class ChatResponse(BaseModel):
     time_to_first_token: float
 
 
-class RAGQueryRequest(BaseModel):
-    question: str = Field(
-        ...,
-        min_length=1,
-        max_length=4000,
-        validation_alias=AliasChoices("question", "query"),
-        description="Вопрос пользователя для поиска по базе знаний.",
-    )
-
-    @property
-    def query(self) -> str:
-        return self.question
+class RAGRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
 
 
 class RAGSource(BaseModel):
@@ -168,13 +163,9 @@ class RAGSource(BaseModel):
     score: float
 
 
-class RAGQueryResponse(BaseModel):
+class RAGResponse(BaseModel):
     answer: str
     sources: list[RAGSource]
-
-
-RAGRequest = RAGQueryRequest
-RAGResponse = RAGQueryResponse
 
 
 def _calc_elapsed_ms(started_at: float) -> float:
@@ -200,27 +191,13 @@ async def health(
     }
 
 
-@app.post("/rag/query", response_model=RAGQueryResponse)
+@app.post("/rag/query", response_model=RAGResponse)
 async def rag_query(
-    payload: RAGQueryRequest,
-    rag_pipeline: Annotated[RAGPipeline, Depends(get_rag_pipeline)],
-) -> RAGQueryResponse:
-    try:
-        result = await rag_pipeline.answer(payload.question)
-        return RAGQueryResponse(**result)
-
-    except OpenAIError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"OpenAI API error: {exc}",
-        )
-
-    except Exception:
-        logger.exception("Внутренняя ошибка в /rag/query")
-        raise HTTPException(
-            status_code=500,
-            detail="Internal server error",
-        )
+    payload: RAGRequest,
+    pipeline: Annotated[RAGPipeline, Depends(get_rag_pipeline)],
+) -> RAGResponse:
+    result = await pipeline.answer(payload.question)
+    return RAGResponse.model_validate(result)
 
 
 @app.post("/chat", response_model=ChatResponse)

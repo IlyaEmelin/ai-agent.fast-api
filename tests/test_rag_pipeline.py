@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -7,17 +8,6 @@ from fastapi.testclient import TestClient
 
 from src.app import app, get_rag_pipeline
 from src.rag_pipeline import RAGPipeline, initialize_rag_collection
-from src.settings import Settings
-
-
-def _make_settings() -> Settings:
-    return Settings(
-        openai_api_key="sk-test-key",
-        base_url="http://localhost:11434/v1",
-        rag_collection_name="course_rag",
-        embedding_model_name="intfloat/multilingual-e5-base",
-        rag_top_k=3,
-    )
 
 
 def test_initialize_rag_collection_skips_when_exists() -> None:
@@ -26,14 +16,14 @@ def test_initialize_rag_collection_skips_when_exists() -> None:
 
     asyncio.run(
         initialize_rag_collection(
-            qdrant_client=qdrant_client,
-            collection_name="course_rag",
+            qdrant_client,
+            "course_rag",
+            Path("rag-data/corpus.json"),
+            Path("rag-data/vecs.npy"),
         )
     )
 
-    qdrant_client.collection_exists.assert_awaited_once_with(
-        collection_name="course_rag",
-    )
+    qdrant_client.collection_exists.assert_awaited_once_with("course_rag")
     qdrant_client.create_collection.assert_not_awaited()
     qdrant_client.upsert.assert_not_awaited()
 
@@ -44,14 +34,14 @@ def test_initialize_rag_collection_creates_and_upserts() -> None:
 
     asyncio.run(
         initialize_rag_collection(
-            qdrant_client=qdrant_client,
-            collection_name="course_rag",
+            qdrant_client,
+            "course_rag",
+            Path("rag-data/corpus.json"),
+            Path("rag-data/vecs.npy"),
         )
     )
 
-    qdrant_client.collection_exists.assert_awaited_once_with(
-        collection_name="course_rag",
-    )
+    qdrant_client.collection_exists.assert_awaited_once_with("course_rag")
     qdrant_client.create_collection.assert_awaited_once()
     qdrant_client.upsert.assert_awaited_once()
     upsert_kwargs = qdrant_client.upsert.await_args.kwargs
@@ -61,10 +51,8 @@ def test_initialize_rag_collection_creates_and_upserts() -> None:
 
 
 def test_rag_pipeline_answer() -> None:
-    settings = _make_settings()
-
     embedding_model = MagicMock()
-    embedding_model.encode.return_value = np.array([0.1, 0.2, 0.3], dtype="float32")
+    embedding_model.encode.return_value = np.array([[0.1, 0.2, 0.3]], dtype="float32")
 
     qdrant_client = AsyncMock()
     qdrant_client.query_points.return_value = SimpleNamespace(
@@ -91,15 +79,17 @@ def test_rag_pipeline_answer() -> None:
 
     pipeline = RAGPipeline(
         qdrant_client=qdrant_client,
-        llm_client=llm_client,
         embedding_model=embedding_model,
-        settings=settings,
+        llm_client=llm_client,
+        collection_name="course_rag",
+        model_name="openrouter/free",
+        top_k=3,
     )
 
     result = asyncio.run(pipeline.answer("Как оформить возврат?"))
 
     embedding_model.encode.assert_called_once_with(
-        "query: Как оформить возврат?",
+        ["query: Как оформить возврат?"],
         normalize_embeddings=True,
     )
     qdrant_client.query_points.assert_awaited_once_with(

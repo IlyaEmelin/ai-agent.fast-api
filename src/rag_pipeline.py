@@ -1,187 +1,140 @@
 import asyncio
 import json
-import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypedDict
 
 import numpy as np
-from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, PointStruct, VectorParams
-from sentence_transformers import SentenceTransformer
+from qdrant_client import AsyncQdrantClient, models
 
 from src.llm_client import LLMClient
-from src.settings import Settings, get_settings
 
 
-logger = logging.getLogger(__name__)
+SYSTEM_PROMPT = (
+    "Ответь на вопрос только по переданным источникам. "
+    "Если в них нет ответа, сообщи об этом."
+)
+USER_PROMPT_TEMPLATE = "Источники:\n{context}\n\nВопрос: {question}"
 
-DEFAULT_CORPUS_PATH = Path("rag-data/corpus.json")
-DEFAULT_VECTORS_PATH = Path("rag-data/vecs.npy")
+
+class EmbeddingModel(Protocol):
+    def encode(
+        self,
+        sentences: list[str],
+        *,
+        normalize_embeddings: bool,
+    ) -> Any: ...
+
+
+class RAGSource(TypedDict):
+    text: str
+    score: float
+
+
+class RAGAnswer(TypedDict):
+    answer: str
+    sources: list[RAGSource]
 
 
 async def initialize_rag_collection(
     qdrant_client: AsyncQdrantClient,
-    collection_name: str | Settings = "course_rag",
-    corpus_path: str | Path = DEFAULT_CORPUS_PATH,
-    vectors_path: str | Path = DEFAULT_VECTORS_PATH,
+    collection_name: str,
+    corpus_path: Path,
+    vectors_path: Path,
 ) -> None:
-    """Проверяет наличие коллекции в Qdrant и при необходимости создаёт её."""
-    if isinstance(collection_name, Settings):
-        collection_name = collection_name.rag_collection_name
-
-    if await qdrant_client.collection_exists(collection_name=collection_name):
-        logger.info("Коллекция %s уже существует", collection_name)
+    """Проверяет наличие коллекции в Qdrant и при необходимости создаёт её и загружает чанки."""
+    if await qdrant_client.collection_exists(collection_name):
         return
 
-    with Path(corpus_path).open(encoding="utf-8") as f:
-        corpus: list[dict[str, Any]] = json.load(f)
+    with corpus_path.open(encoding="utf-8") as file:
+        corpus = json.load(file)
+    vectors = np.load(vectors_path)
 
-    vectors = np.load(Path(vectors_path))
-    vector_size = int(vectors.shape[1])
+    if len(corpus) != len(vectors):
+        raise ValueError("Число текстов и эмбеддингов не совпадает")
 
     await qdrant_client.create_collection(
         collection_name=collection_name,
-        vectors_config=VectorParams(
-            size=vector_size,
-            distance=Distance.COSINE,
+        vectors_config=models.VectorParams(
+            size=vectors.shape[1],
+            distance=models.Distance.COSINE,
         ),
     )
-
-    points = [
-        PointStruct(
-            id=idx,
-            vector=vector.tolist(),
-            payload={"text": item["text"]},
-        )
-        for idx, (item, vector) in enumerate(zip(corpus, vectors, strict=True))
-    ]
-
     await qdrant_client.upsert(
         collection_name=collection_name,
-        points=points,
-    )
-    logger.info(
-        "Коллекция %s создана, загружено %d чанков",
-        collection_name,
-        len(points),
+        points=[
+            models.PointStruct(
+                id=index,
+                vector=vector.tolist(),
+                payload={"text": document["text"]},
+            )
+            for index, (document, vector) in enumerate(zip(corpus, vectors))
+        ],
     )
 
 
 class RAGPipeline:
-    """Пайплайн для поиска релевантных чанков в Qdrant и генерации ответа через LLM."""
+    """Пайплайн: эмбеддинг вопроса -> поиск в Qdrant -> генерация ответа через LLM."""
 
     def __init__(
         self,
         qdrant_client: AsyncQdrantClient,
+        embedding_model: EmbeddingModel,
         llm_client: LLMClient,
-        embedding_model: SentenceTransformer,
-        settings: Settings | str | None = None,
-        *,
-        collection_name: str | None = None,
-        top_k: int | None = None,
-        model: str | None = None,
-        max_tokens: int | None = None,
+        collection_name: str,
+        model_name: str,
+        top_k: int = 3,
     ) -> None:
-        resolved_settings: Settings | None = None
-        if isinstance(settings, Settings):
-            resolved_settings = settings
-        elif isinstance(settings, str) and collection_name is None:
-            collection_name = settings
-        else:
-            try:
-                resolved_settings = get_settings()
-            except Exception:
-                resolved_settings = None
-
         self._qdrant_client = qdrant_client
-        self._llm_client = llm_client
         self._embedding_model = embedding_model
-        self._collection_name = collection_name or (
-            resolved_settings.rag_collection_name
-            if resolved_settings is not None
-            else "course_rag"
-        )
-        self._top_k = (
-            top_k
-            if top_k is not None
-            else (
-                resolved_settings.rag_top_k
-                if resolved_settings is not None
-                else 3
-            )
-        )
-        self._model = model or (
-            resolved_settings.default_model
-            if resolved_settings is not None
-            else "openrouter/free"
-        )
-        self._max_tokens = (
-            max_tokens
-            if max_tokens is not None
-            else (
-                resolved_settings.max_tokens
-                if resolved_settings is not None
-                else 1000
-            )
-        )
+        self._llm_client = llm_client
+        self._collection_name = collection_name
+        self._model_name = model_name
+        self._top_k = top_k
 
-    async def answer(self, question: str) -> dict[str, Any]:
-        """Строит эмбеддинг вопроса, ищет чанки в Qdrant и генерирует ответ через LLM."""
-        raw_vector = await asyncio.to_thread(
+    async def answer(self, question: str) -> RAGAnswer:
+        """Строит эмбеддинг вопроса, ищет чанки в Qdrant и запрашивает ответ у LLM."""
+        vectors = await asyncio.to_thread(
             self._embedding_model.encode,
-            f"query: {question}",
+            [f"query: {question}"],
             normalize_embeddings=True,
         )
-        query_vector = (
-            raw_vector.tolist()
-            if hasattr(raw_vector, "tolist")
-            else list(raw_vector)
-        )
+        query_vector = vectors[0].tolist()
 
-        search_result = await self._qdrant_client.query_points(
+        result = await self._qdrant_client.query_points(
             collection_name=self._collection_name,
             query=query_vector,
             limit=self._top_k,
             with_payload=True,
         )
-
-        sources = [
+        sources: list[RAGSource] = [
             {
-                "text": point.payload["text"],
+                "text": str(point.payload["text"]),
                 "score": float(point.score),
             }
-            for point in search_result.points
+            for point in result.points
             if point.payload and "text" in point.payload
         ]
 
         context = "\n\n".join(source["text"] for source in sources)
-
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    "Ты помощник, который отвечает на вопросы пользователя "
-                    "на основе предоставленного контекста. "
-                    "Используй только факты из контекста."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Контекст:\n{context}\n\nВопрос: {question}",
-            },
-        ]
-
-        response = await self._llm_client.create_chat_completion(
-            model=self._model,
-            messages=messages,
-            max_tokens=self._max_tokens,
+        user_prompt = USER_PROMPT_TEMPLATE.format(
+            context=context,
+            question=question,
         )
+        response = await self._llm_client.create_chat_completion(
+            model=self._model_name,
+            messages=[
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT,
+                },
+                {
+                    "role": "user",
+                    "content": user_prompt,
+                },
+            ],
+            temperature=0.0,
+        )
+        answer = response.choices[0].message.content or ""
 
-        message = response.choices[0].message
-        answer_text = message.content or ""
-
-        return {
-            "answer": answer_text,
-            "sources": sources,
-        }
+        return {"answer": answer, "sources": sources}
 
