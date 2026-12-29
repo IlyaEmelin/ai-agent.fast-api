@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 import json
@@ -8,12 +9,14 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, format_sse_event
 from openai import OpenAIError
-from pydantic import BaseModel, Field
-from qdrant_client import QdrantClient
+from pydantic import AliasChoices, BaseModel, Field
+from qdrant_client import AsyncQdrantClient
+from sentence_transformers import SentenceTransformer
 from slowapi.errors import RateLimitExceeded
 
 from src.batch_processor import BatchProcessor
 from src.llm_client import LLMClient
+from src.rag_pipeline import RAGPipeline, initialize_rag_collection
 from src.settings import Settings, get_settings
 from src.rate_limit import (
     get_limiter,
@@ -32,11 +35,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logging.basicConfig(level=settings.log_level)
     logger.setLevel(settings.log_level)
 
-    app.state.qdrant_client = QdrantClient(
+    app.state.qdrant_client = AsyncQdrantClient(
         host=settings.qdrant_host,
         port=settings.qdrant_port,
     )
+    await initialize_rag_collection(
+        qdrant_client=app.state.qdrant_client,
+        collection_name=settings.rag_collection_name,
+    )
+    app.state.embedding_model = await asyncio.to_thread(
+        SentenceTransformer,
+        settings.embedding_model_name,
+    )
     app.state.llm_client = LLMClient(settings)
+    app.state.rag_pipeline = RAGPipeline(
+        qdrant_client=app.state.qdrant_client,
+        llm_client=app.state.llm_client,
+        embedding_model=app.state.embedding_model,
+        settings=settings,
+    )
     app.state.batch_processor = BatchProcessor(
         client=app.state.llm_client,
         settings=settings,
@@ -54,12 +71,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("batch_size: %d", settings.batch_size)
     logger.info("batch_window_ms: %d", settings.batch_window_ms)
     logger.info("max_concurrent_requests: %d", settings.max_concurrent_requests)
+    logger.info("rag_collection_name: %s", settings.rag_collection_name)
+    logger.info("embedding_model_name: %s", settings.embedding_model_name)
+    logger.info("rag_top_k: %d", settings.rag_top_k)
 
     yield
 
     await app.state.batch_processor.stop()
     await app.state.llm_client.close()
-    app.state.qdrant_client.close()
+    await app.state.qdrant_client.close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -72,7 +92,7 @@ app.add_exception_handler(
 )
 
 
-def get_qdrant_client(request: Request) -> QdrantClient:
+def get_qdrant_client(request: Request) -> AsyncQdrantClient:
     return request.app.state.qdrant_client
 
 
@@ -82,6 +102,10 @@ def get_llm_client(request: Request) -> LLMClient:
 
 def get_batch_processor(request: Request) -> BatchProcessor:
     return request.app.state.batch_processor
+
+
+def get_rag_pipeline(request: Request) -> RAGPipeline:
+    return request.app.state.rag_pipeline
 
 
 class ChatMessage(BaseModel):
@@ -125,6 +149,34 @@ class ChatResponse(BaseModel):
     time_to_first_token: float
 
 
+class RAGQueryRequest(BaseModel):
+    question: str = Field(
+        ...,
+        min_length=1,
+        max_length=4000,
+        validation_alias=AliasChoices("question", "query"),
+        description="Вопрос пользователя для поиска по базе знаний.",
+    )
+
+    @property
+    def query(self) -> str:
+        return self.question
+
+
+class RAGSource(BaseModel):
+    text: str
+    score: float
+
+
+class RAGQueryResponse(BaseModel):
+    answer: str
+    sources: list[RAGSource]
+
+
+RAGRequest = RAGQueryRequest
+RAGResponse = RAGQueryResponse
+
+
 def _calc_elapsed_ms(started_at: float) -> float:
     return round((time.perf_counter() - started_at) * 1000, 2)
 
@@ -148,14 +200,27 @@ async def health(
     }
 
 
-@app.get("/rag/query")
-def rag_query(
-    qdrant_client: Annotated[QdrantClient, Depends(get_qdrant_client)],
-) -> dict[str, list[str]]:
-    collections = qdrant_client.get_collections()
-    return {
-        "collections": [collection.name for collection in collections.collections],
-    }
+@app.post("/rag/query", response_model=RAGQueryResponse)
+async def rag_query(
+    payload: RAGQueryRequest,
+    rag_pipeline: Annotated[RAGPipeline, Depends(get_rag_pipeline)],
+) -> RAGQueryResponse:
+    try:
+        result = await rag_pipeline.answer(payload.question)
+        return RAGQueryResponse(**result)
+
+    except OpenAIError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenAI API error: {exc}",
+        )
+
+    except Exception:
+        logger.exception("Внутренняя ошибка в /rag/query")
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error",
+        )
 
 
 @app.post("/chat", response_model=ChatResponse)
