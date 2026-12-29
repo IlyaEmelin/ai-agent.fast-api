@@ -4,9 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from src import agents
-from src.agents import SimpleReActAgent, calculate, search_faq
+from src.agents import AgentResult, SimpleReActAgent, calculate, search_faq
+from src.app import AgentChatService, app, get_agent_chat_service
 from src.settings import Settings
 
 
@@ -99,3 +101,77 @@ def test_agent_main_runs_two_turns_and_closes_client(
     output = capsys.readouterr().out
     assert "Ответ: 28 дней" in output
     assert "Ответ: 23" in output
+
+
+def test_agent_chat_service_preserves_history_per_session_and_locks() -> None:
+    async def _run() -> None:
+        fake_agent = AsyncMock(spec=SimpleReActAgent)
+
+        async def _fake_run(message: str, history: list | None = None) -> AgentResult:
+            await asyncio.sleep(0.01)
+            new_messages = list(history or []) + [
+                {"role": "user", "content": message},
+                {"role": "assistant", "content": f"echo:{message}"},
+            ]
+            return AgentResult(
+                answer=f"echo:{message}",
+                messages=new_messages,
+                trace=[],
+            )
+
+        fake_agent.run.side_effect = _fake_run
+        service = AgentChatService(fake_agent)
+
+        r1, r2 = await asyncio.gather(
+            service.chat("session-1", "msg-1"),
+            service.chat("session-1", "msg-2"),
+        )
+        assert r1.answer == "echo:msg-1"
+        assert r2.answer == "echo:msg-2"
+        assert len(service._histories["session-1"]) == 4
+
+        r_other = await service.chat("session-2", "other")
+        assert r_other.answer == "echo:other"
+        assert len(service._histories["session-2"]) == 2
+
+    asyncio.run(_run())
+
+
+def test_agent_chat_endpoint_returns_answer_and_validates_session_id() -> None:
+    fake_service = AsyncMock(spec=AgentChatService)
+    fake_service.chat.return_value = AgentResult(
+        answer="Возврат возможен в течение 14 дней.",
+        messages=[],
+        trace=[],
+    )
+
+    app.dependency_overrides[get_agent_chat_service] = lambda: fake_service
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/agent/chat",
+            json={
+                "session_id": "session-42",
+                "message": "Узнай срок возврата товара.",
+            },
+        )
+        assert response.status_code == 200
+        assert response.json() == {
+            "answer": "Возврат возможен в течение 14 дней."
+        }
+        fake_service.chat.assert_awaited_once_with(
+            "session-42",
+            "Узнай срок возврата товара.",
+        )
+
+        invalid_response = client.post(
+            "/agent/chat",
+            json={
+                "session_id": "invalid session id!",
+                "message": "Привет",
+            },
+        )
+        assert invalid_response.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
