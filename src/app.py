@@ -253,14 +253,12 @@ async def log_http_request(
 
     Args:
         request: Входящий HTTP-запрос.
-        call_next: Функция передачи запроса обработчику.
+        call_next: Функция передачи запроса следующему обработчику.
 
     Returns:
         HTTP-ответ приложения.
     """
-
-    started_at = time.perf_counter()  # для замера latency
-
+    started_at = time.perf_counter()
     response: Response | None = None
     request.state.model = None
     request.state.generation_speed = None
@@ -270,26 +268,28 @@ async def log_http_request(
     request.state.error_type = None
 
     try:
-        # Вызов обработчика
         response = await call_next(request)
         return response
     finally:
-        latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
-        route = request.scope.get("route")
-        endpoint = getattr(route, "path", None) or request.url.path
+        latency_ms = (time.perf_counter() - started_at) * 1000
         status_code = response.status_code if response is not None else 500
+        error_type = request.state.error_type
+        if error_type is None and status_code == 429:
+            error_type = "rate_limit"
 
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", request.url.path)
         request_logger.info(
-            "http_request",
+            "http_request_completed",
             endpoint=endpoint,
-            latency_ms=latency_ms,
+            latency_ms=round(latency_ms, 2),
             model=request.state.model,
             generation_speed=request.state.generation_speed,
             prompt_tokens=request.state.prompt_tokens,
             completion_tokens=request.state.completion_tokens,
             total_tokens=request.state.total_tokens,
             status_code=status_code,
-            error_type=request.state.error_type,
+            error_type=error_type,
         )
 
 

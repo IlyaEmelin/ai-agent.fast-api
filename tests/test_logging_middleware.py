@@ -72,7 +72,7 @@ async def test_middleware_logs_chat_metrics(tmp_path: Path) -> None:
 
         assert response.status_code == 200
         entry = _read_last_log_entry(log_path)
-        assert entry["event"] == "http_request"
+        assert entry["event"] == "http_request_completed"
         assert entry["endpoint"] == "/chat"
         assert isinstance(entry["latency_ms"], float)
         assert entry["model"] == "gpt-4o-mini-2024-07-18"
@@ -221,4 +221,63 @@ async def test_middleware_logs_rate_limit_context_exceeded_and_invalid_response(
             assert not_found_entry["status_code"] == 404
     finally:
         app.dependency_overrides.clear()
+        configure_logging()
+
+
+@pytest.mark.anyio
+async def test_middleware_logs_rate_limit_on_http_429(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.rate_limit import get_limiter
+
+    log_path = tmp_path / "logs" / "app.jsonl"
+    configure_logging(log_path)
+
+    monkeypatch.setenv("CHAT_RATE_LIMIT", "1/minute")
+    get_settings.cache_clear()
+    get_limiter().reset()
+
+    class FakeLLMClient:
+        async def create_chat_completion(self, **kwargs):
+            return SimpleNamespace(
+                model="gpt-4o-mini",
+                choices=[
+                    SimpleNamespace(message=SimpleNamespace(content="OK"))
+                ],
+                usage=SimpleNamespace(
+                    prompt_tokens=5,
+                    completion_tokens=2,
+                    total_tokens=7,
+                ),
+            )
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_llm_client] = lambda: FakeLLMClient()
+
+    try:
+        transport = httpx.ASGITransport(app=app, client=("10.20.0.1", 50000))
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+        ) as client:
+            first = await client.post(
+                "/chat",
+                json={"messages": [{"role": "user", "content": "1"}]},
+            )
+            assert first.status_code == 200
+
+            second = await client.post(
+                "/chat",
+                json={"messages": [{"role": "user", "content": "2"}]},
+            )
+            assert second.status_code == 429
+            entry = _read_last_log_entry(log_path)
+            assert entry["event"] == "http_request_completed"
+            assert entry["status_code"] == 429
+            assert entry["error_type"] == "rate_limit"
+    finally:
+        app.dependency_overrides.clear()
+        get_limiter().reset()
+        get_settings.cache_clear()
         configure_logging()
