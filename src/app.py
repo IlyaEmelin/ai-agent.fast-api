@@ -5,11 +5,18 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Callable, Awaitable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, format_sse_event
-from openai import OpenAIError
+import structlog
+from starlette.responses import Response
+from openai import (
+    OpenAIError,
+    APITimeoutError,
+    BadRequestError,
+    RateLimitError,
+)
 from pydantic import BaseModel, Field
 from qdrant_client import AsyncQdrantClient
 from sentence_transformers import SentenceTransformer
@@ -25,10 +32,12 @@ from src.rate_limit import (
     get_chat_rate_limit,
     rate_limit_exceeded_handler,
 )
+from src.logging_config import configure_logging
 
-
+configure_logging()
 logger = logging.getLogger(__name__)
-
+# Добавим новый, для обработки
+request_logger = structlog.get_logger("http")
 
 class AgentChatService:
     """
@@ -65,7 +74,6 @@ class AgentChatService:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
 
-    logging.basicConfig(level=settings.log_level)
     logger.setLevel(settings.log_level)
 
     app.state.qdrant_client = AsyncQdrantClient(
@@ -236,6 +244,41 @@ def _get_or_calc_time_to_first_token(
     return time_to_first_token
 
 
+@app.middleware("http")
+async def log_http_request(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    """Записывает итог обработки HTTP-запроса в структурированный лог.
+
+    Args:
+        request: Входящий HTTP-запрос.
+        call_next: Функция передачи запроса обработчику.
+
+    Returns:
+        HTTP-ответ приложения.
+    """
+
+    started_at = time.perf_counter()  # для замера latency
+
+    response: Response | None = None
+    request.state.model = None
+    request.state.generation_speed = None
+    request.state.prompt_tokens = None
+    request.state.completion_tokens = None
+    request.state.total_tokens = None
+    request.state.error_type = None
+
+    try:
+        # Вызов обработчика
+        response = await call_next(request)
+        return response
+    finally:
+        # TODO: реализовать логирование необходимых данных
+        # Запишите событие через request_logger.info()
+        ...
+
+
 @app.get("/health")
 async def health(
     settings: Annotated[Settings, Depends(get_settings)],
@@ -269,6 +312,18 @@ async def agent_chat(
     )
     return AgentChatResponse(answer=result.answer)
 
+# Добавили: преобразование исключений провайдера в категории из урока
+def classify_openai_error(exc: OpenAIError) -> str | None:
+    if isinstance(exc, APITimeoutError):
+        return "timeout"
+    if isinstance(exc, RateLimitError):
+        return "rate_limit"
+    if isinstance(exc, BadRequestError) and exc.code in {
+        "context_length_exceeded",
+        "context_window_exceeded",
+    }:
+        return "context_exceeded"
+    return None
 
 @app.post("/chat", response_model=ChatResponse)
 @limiter.limit(get_chat_rate_limit)
@@ -321,6 +376,7 @@ async def chat(
         )
 
     except OpenAIError as exc:
+        request.state.error_type = classify_openai_error(exc)
         raise HTTPException(
             status_code=502,
             detail=f"OpenAI API error: {exc}",

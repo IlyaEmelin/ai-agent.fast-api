@@ -19,6 +19,7 @@ services:
       HF_HOME: /cache/huggingface
     volumes:
       - ./rag-data:/app/rag-data:ro
+      - ./logs:/app/logs  # добавили эту строку
       - huggingface_cache:/cache/huggingface
 
   qdrant:

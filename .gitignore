@@ -19,6 +19,7 @@ htmlcov/
 # Сборка
 build/
 dist/
+logs/
 
 # IDE
 .idea/
