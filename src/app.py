@@ -274,9 +274,23 @@ async def log_http_request(
         response = await call_next(request)
         return response
     finally:
-        # TODO: реализовать логирование необходимых данных
-        # Запишите событие через request_logger.info()
-        ...
+        latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", None) or request.url.path
+        status_code = response.status_code if response is not None else 500
+
+        request_logger.info(
+            "http_request",
+            endpoint=endpoint,
+            latency_ms=latency_ms,
+            model=request.state.model,
+            generation_speed=request.state.generation_speed,
+            prompt_tokens=request.state.prompt_tokens,
+            completion_tokens=request.state.completion_tokens,
+            total_tokens=request.state.total_tokens,
+            status_code=status_code,
+            error_type=request.state.error_type,
+        )
 
 
 @app.get("/health")
@@ -325,6 +339,7 @@ def classify_openai_error(exc: OpenAIError) -> str | None:
         return "context_exceeded"
     return None
 
+
 @app.post("/chat", response_model=ChatResponse)
 @limiter.limit(get_chat_rate_limit)
 async def chat(
@@ -333,36 +348,61 @@ async def chat(
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ChatResponse:
-    """
-    Отправляет историю сообщений в языковую модель
-    и возвращает сгенерированный ответ.
+    # Добавили: заранее сохраняем запрошенную модель
+    requested_model = payload.model or settings.default_model
+    request.state.model = requested_model
 
-    Args:
-        payload: Параметры запроса и история диалога.
-        llm_client: Асинхронный клиент LLM API с семафором.
-
-    Returns:
-        ChatResponse: Ответ модели, количество использованных
-        токенов и время выполнения запроса.
-
-    Raises:
-        HTTPException:
-            - 502 при ошибке взаимодействия с OpenAI API.
-            - 500 при внутренних ошибках сервера.
-    """
     try:
         started_at = time.perf_counter()
         response = await llm_client.create_chat_completion(
-            model=payload.model or settings.default_model,
+            model=requested_model,
             messages=[message.model_dump() for message in payload.messages],
             temperature=payload.temperature,
             max_tokens=payload.max_tokens or settings.max_tokens,
         )
+        latency_ms = (time.perf_counter() - started_at) * 1000
 
-        latency_ms = _calc_elapsed_ms(started_at)
+        # Добавили: провайдер может вернуть фактическую версию модели
+        response_model = getattr(response, "model", None)
+        if response_model is not None:
+            request.state.model = response_model
 
-        message = response.choices[0].message
-        content = message.content or ""
+        # Добавили: рассчитываем completion_tokens
+        completion_tokens = 0
+        if response.usage is not None:
+            request.state.prompt_tokens = getattr(
+                response.usage,
+                "prompt_tokens",
+                None,
+            )
+            completion_tokens = (
+                getattr(response.usage, "completion_tokens", 0) or 0
+            )
+            request.state.completion_tokens = completion_tokens
+            request.state.total_tokens = getattr(
+                response.usage,
+                "total_tokens",
+                None,
+            )
+        # Добавили: рассчитываем приблизительную скорость генерации
+        if completion_tokens > 0 and latency_ms > 0:
+            request.state.generation_speed = round(
+                completion_tokens / (latency_ms / 1000),
+                2,
+            )
+
+        # Добавили: классифицируем нарушение ожидаемого формата
+        try:
+            message = response.choices[0].message
+            content = message.content or ""
+            if not isinstance(content, str):
+                raise TypeError("content должен быть строкой")
+        except (AttributeError, IndexError, TypeError):
+            request.state.error_type = "invalid_response"
+            raise HTTPException(
+                status_code=502,
+                detail="Invalid response from model",
+            )
 
         tokens_used = 0
         if response.usage is not None:
@@ -371,17 +411,23 @@ async def chat(
         return ChatResponse(
             response=content,
             tokens_used=tokens_used,
-            latency_ms=latency_ms,
-            time_to_first_token=latency_ms,
+            latency_ms=round(latency_ms, 2),
+            # Унаследованное ограничение текущей реализации:
+            # непотоковый endpoint не измеряет настоящий TTFT,
+            # поэтому здесь сохраняется полная задержка LLM-вызова
+            time_to_first_token=round(latency_ms, 2),
         )
 
     except OpenAIError as exc:
+        # Добавили: сохраняем категорию ошибки для middleware
         request.state.error_type = classify_openai_error(exc)
         raise HTTPException(
             status_code=502,
             detail=f"OpenAI API error: {exc}",
         )
-
+    except HTTPException:
+        # Добавили: не заменяем уже классифицированную ошибку
+        raise
     except Exception:
         raise HTTPException(
             status_code=500,
